@@ -568,6 +568,9 @@ namespace BatteryBar
         [DllImport("user32.dll")]
         private static extern IntPtr WindowFromPoint(POINT point);
 
+        [DllImport("user32.dll")]
+        private static extern int GetWindowBand(IntPtr hWnd, out int band);
+
         private delegate void WinEventDelegate(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint eventThread, uint eventTime);
 
         [DllImport("user32.dll")]
@@ -612,6 +615,7 @@ namespace BatteryBar
         private bool _loggedTaskbarAnchor;
         private IntPtr _foregroundHook;
         private WinEventDelegate _foregroundHookDelegate;
+        private DateTime _fastPlacementStart;
         private DateTime _fastPlacementUntil;
         private bool _mouseTracking;
         private int _hover = -1;
@@ -641,9 +645,14 @@ namespace BatteryBar
             _placementTimer.Interval = 1200;
             _placementTimer.Tick += delegate
             {
-                if (_placementTimer.Interval != 1200 && DateTime.UtcNow >= _fastPlacementUntil)
+                DateTime now = DateTime.UtcNow;
+                if (_placementTimer.Interval != 1200 && now >= _fastPlacementUntil)
                 {
                     _placementTimer.Interval = 1200;
+                }
+                else if (_placementTimer.Interval == 16 && now >= _fastPlacementStart.AddSeconds(1.2))
+                {
+                    _placementTimer.Interval = 80;
                 }
                 EnsurePlacement();
             };
@@ -719,10 +728,11 @@ namespace BatteryBar
             {
                 return;
             }
-            _fastPlacementUntil = DateTime.UtcNow.AddSeconds(2.5);
-            if (_placementTimer.Interval != 200)
+            _fastPlacementStart = DateTime.UtcNow;
+            _fastPlacementUntil = _fastPlacementStart.AddSeconds(2.5);
+            if (_placementTimer.Interval != 16)
             {
-                _placementTimer.Interval = 200;
+                _placementTimer.Interval = 16;
             }
         }
 
@@ -775,15 +785,20 @@ namespace BatteryBar
             _scale = placement.Scale;
             _floating = placement.Floating;
 
+            bool justShown = false;
+            bool renderNeeded = false;
             if (!Visible)
             {
                 Show();
+                justShown = true;
+                renderNeeded = true;
                 Log.Info("Mini strip restored");
             }
 
             if (changed)
             {
                 _hover = -1;
+                renderNeeded = true;
                 Bounds = placement.Bounds;
                 SetWindowPos(Handle, new IntPtr(-1), placement.Bounds.X, placement.Bounds.Y, placement.Bounds.Width, placement.Bounds.Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 Log.Info("Mini strip placed at " + placement.Bounds.X + "," + placement.Bounds.Y + " " +
@@ -791,14 +806,30 @@ namespace BatteryBar
                          placement.Scale.ToString("0.###", CultureInfo.InvariantCulture) +
                          (placement.Floating ? " (floating fallback)" : " (taskbar)"));
             }
-            else
+            else if (justShown || WindowFromPoint(StripProbePoint()) != Handle)
             {
-                // Keep the strip above the taskbar even after Start/taskbar clicks.
+                // Only re-assert z-order when the strip is not already the top
+                // hit at its own centre. Doing it on every fast tick caused the
+                // window to be reordered needlessly while Start/Search opened.
                 SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
 
             EnsureTaskbarBandAnchor();
-            RenderAndUpdate();
+            if (renderNeeded)
+            {
+                // UpdateSnapshot and hover changes already repaint on demand;
+                // the placement/z-order ticks must not redraw the layered
+                // window 60 times a second.
+                RenderAndUpdate();
+            }
+        }
+
+        private POINT StripProbePoint()
+        {
+            POINT probe = new POINT();
+            probe.X = Bounds.Left + (int)Math.Round(41 * _scale);
+            probe.Y = Bounds.Top + Bounds.Height / 2;
+            return probe;
         }
 
         /// <summary>
@@ -824,10 +855,15 @@ namespace BatteryBar
                 {
                     return;
                 }
-                POINT probe = new POINT();
-                probe.X = Bounds.Left + (int)Math.Round(41 * _scale);
-                probe.Y = Bounds.Top + Bounds.Height / 2;
-                if (WindowFromPoint(probe) != Handle)
+                int taskbarBand;
+                if (GetWindowBand(taskbar, out taskbarBand) > 0 && taskbarBand != 1)
+                {
+                    // Do not touch ownership/z-order while the taskbar is in
+                    // its raised shell band; that is exactly when a reorder
+                    // would be visible as a flicker.
+                    return;
+                }
+                if (WindowFromPoint(StripProbePoint()) != Handle)
                 {
                     return;
                 }
