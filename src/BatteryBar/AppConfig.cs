@@ -12,6 +12,9 @@ namespace BatteryBar
         public bool AutoStart;
         public int PollInterval;
         public bool Expanded;
+        public bool HasPanelPosition;
+        public int PanelX;
+        public int PanelY;
 
         [ScriptIgnore]
         public string ConfigPath;
@@ -21,6 +24,9 @@ namespace BatteryBar
             AutoStart = true;
             PollInterval = 30;
             Expanded = false;
+            HasPanelPosition = false;
+            PanelX = 0;
+            PanelY = 0;
         }
 
         public static string DataDirectory
@@ -70,6 +76,9 @@ namespace BatteryBar
                     {
                         config.AutoStart = loaded.AutoStart;
                         config.PollInterval = NormalizeInterval(loaded.PollInterval);
+                        config.HasPanelPosition = loaded.HasPanelPosition;
+                        config.PanelX = loaded.PanelX;
+                        config.PanelY = loaded.PanelY;
                         // Regular mode is always the compact taskbar strip. The
                         // optional panel is transient and never restored at launch.
                         config.Expanded = false;

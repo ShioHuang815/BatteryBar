@@ -27,6 +27,10 @@ namespace BatteryBar
         private const float EdgeMargin = 12f;
 
         private const int WM_DPICHANGED = 0x02E0;
+        private const int WM_NCHITTEST = 0x0084;
+        private const int WM_NCLBUTTONDBLCLK = 0x00A3;
+        private const int WM_EXITSIZEMOVE = 0x0232;
+        private const int HTCAPTION = 2;
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_NOOWNERZORDER = 0x0200;
@@ -308,11 +312,48 @@ namespace BatteryBar
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == WM_NCHITTEST && _isExpanded && IsHandleCreated)
+            {
+                int lp = unchecked((int)(long)m.LParam);
+                int screenX = unchecked((short)(lp & 0xFFFF));
+                int screenY = unchecked((short)((lp >> 16) & 0xFFFF));
+                PointF logical = ToLogical(PointToClient(new Point(screenX, screenY)));
+                if (IsDragRegion(logical))
+                {
+                    m.Result = (IntPtr)HTCAPTION;
+                    return;
+                }
+            }
+            if (m.Msg == WM_NCLBUTTONDBLCLK && _isExpanded)
+            {
+                // Do not maximise the borderless panel when the header is double-clicked.
+                m.Result = IntPtr.Zero;
+                return;
+            }
             base.WndProc(ref m);
+            if (m.Msg == WM_EXITSIZEMOVE && _isExpanded && !_exiting)
+            {
+                PostUi(new Action(PersistPanelPosition));
+            }
             if (m.Msg == WM_DPICHANGED && IsHandleCreated && !IsDisposed)
             {
                 PostUi(new Action(ApplyLayoutWithoutAnimation));
             }
+        }
+
+        private bool IsDragRegion(PointF p)
+        {
+            if (p.Y < 4 || p.Y > 68 || p.X < 4 || p.X > PanelW - 4)
+            {
+                return false;
+            }
+            // Keep the live badge and collapse button clickable; every other
+            // part of the header (brand, title, whitespace, grip dots) drags.
+            if (p.X >= 218 && p.Y >= 16 && p.Y <= 54)
+            {
+                return false;
+            }
+            return true;
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -804,6 +845,18 @@ namespace BatteryBar
             }
             DrawTracked(g, "BATTERY SIDEBAR", _fontEyebrow, InkMute, 69, 20.5f, 1.75f, 200);
             DrawText(g, "电量侧栏", _fontTitle, Ink, 68, 30.5f);
+            // Small two-column grip: the header can be dragged to move the panel.
+            float gripX = 68 + TextWidth(g, "电量侧栏", _fontTitle) + 12;
+            using (SolidBrush grip = new SolidBrush(Color.FromArgb(76, 255, 247, 232)))
+            {
+                for (int row = 0; row < 3; row++)
+                {
+                    for (int col = 0; col < 2; col++)
+                    {
+                        g.FillEllipse(grip, gripX + col * 4.6f, 40.2f + row * 4.6f, 2.4f, 2.4f);
+                    }
+                }
+            }
 
             string liveText = scanning ? "读取中" : "实时";
             float liveTextW = TextWidth(g, liveText, _fontLive);
@@ -1441,34 +1494,55 @@ namespace BatteryBar
             return new Size((int)Math.Round(PanelW * _scale), (int)Math.Round(PanelH * _scale));
         }
 
-        private Rectangle AnchorBounds(int width, int height)
+        private Rectangle ClampPanelToWorkArea(Rectangle rect, int margin)
         {
             Rectangle work;
             try
             {
-                IntPtr monitor = MonitorFromWindow(Handle, MONITOR_DEFAULTTONEAREST);
-                MONITORINFO info = new MONITORINFO();
-                info.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
-                if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info))
-                {
-                    work = Rectangle.FromLTRB(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom);
-                }
-                else
-                {
-                    work = Screen.PrimaryScreen.WorkingArea;
-                }
+                work = Screen.FromRectangle(rect).WorkingArea;
             }
             catch
             {
                 work = Screen.PrimaryScreen.WorkingArea;
             }
+            int maxW = Math.Max((int)Math.Round(220 * _scale), work.Width - margin * 2);
+            int maxH = Math.Max((int)Math.Round(220 * _scale), work.Height - margin * 2);
+            if (rect.Width > maxW) rect.Width = maxW;
+            if (rect.Height > maxH) rect.Height = maxH;
+            int left = work.Left + margin;
+            int top = work.Top + margin;
+            int maxX = Math.Max(left, work.Right - margin - rect.Width);
+            int maxY = Math.Max(top, work.Bottom - margin - rect.Height);
+            rect.X = Math.Max(left, Math.Min(maxX, rect.X));
+            rect.Y = Math.Max(top, Math.Min(maxY, rect.Y));
+            return rect;
+        }
+
+        private Rectangle GetPanelBounds(Size size)
+        {
             int margin = (int)Math.Round(EdgeMargin * _scale);
-            int maxHeight = Math.Max((int)Math.Round(220 * _scale), work.Height - margin * 2);
-            if (height > maxHeight)
+            if (_config.HasPanelPosition)
             {
-                height = maxHeight;
+                return ClampPanelToWorkArea(new Rectangle(_config.PanelX, _config.PanelY, size.Width, size.Height), margin);
             }
-            return new Rectangle(work.Right - margin - width, work.Bottom - margin - height, width, height);
+
+            // Default: directly above the strip/weather area at the left end of
+            // the taskbar, rather than at the right edge of the screen.
+            StripPlacement strip = TaskbarLocator.Locate(MiniStripForm.LogicalWidth, MiniStripForm.LogicalHeight);
+            if (strip != null)
+            {
+                int gap = (int)Math.Round(6 * _scale);
+                int x = strip.Bounds.Left;
+                int y = strip.Bounds.Top - size.Height - gap;
+                if (strip.Floating)
+                {
+                    y = strip.Bounds.Top - size.Height - (int)Math.Round(8 * _scale);
+                }
+                return ClampPanelToWorkArea(new Rectangle(x, y, size.Width, size.Height), margin);
+            }
+
+            Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            return ClampPanelToWorkArea(new Rectangle(work.Left + margin, work.Bottom - margin - size.Height, size.Width, size.Height), margin);
         }
 
         private void ApplyLayoutBounds(Size size, float radiusLogical)
@@ -1477,9 +1551,46 @@ namespace BatteryBar
             {
                 return;
             }
-            Rectangle target = AnchorBounds(size.Width, size.Height);
+            Rectangle target = GetPanelBounds(size);
             SetWindowPos(Handle, IntPtr.Zero, target.X, target.Y, target.Width, target.Height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             ApplyRegion(target.Width, target.Height, radiusLogical);
+        }
+
+        private void PersistPanelPosition()
+        {
+            if (!_isExpanded || !IsHandleCreated || _exiting)
+            {
+                return;
+            }
+            int margin = (int)Math.Round(EdgeMargin * _scale);
+            Rectangle current = Bounds;
+            Rectangle clamped = ClampPanelToWorkArea(current, margin);
+            if (clamped != current)
+            {
+                SetWindowPos(Handle, IntPtr.Zero, clamped.X, clamped.Y, clamped.Width, clamped.Height,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+            _config.PanelX = clamped.X;
+            _config.PanelY = clamped.Y;
+            _config.HasPanelPosition = true;
+            _config.Save();
+            Log.Info("Panel moved to " + clamped.X + "," + clamped.Y + " (saved)");
+        }
+
+        private void ResetPanelPosition()
+        {
+            _config.HasPanelPosition = false;
+            _config.PanelX = 0;
+            _config.PanelY = 0;
+            _config.Save();
+            if (_isExpanded && IsHandleCreated)
+            {
+                RefreshScale();
+                ApplyLayoutBounds(PanelSize(), PanelRadius);
+                ShowPanelToast("面板已恢复默认位置");
+                Invalidate();
+            }
+            Log.Info("Panel position reset to default (above the strip)");
         }
 
         private void ApplyLayoutWithoutAnimation()
@@ -1557,6 +1668,10 @@ namespace BatteryBar
                 _intervalItems[chosen] = item;
             }
             _trayMenu.Items.Add(intervalMenu);
+
+            ToolStripMenuItem resetPositionItem = new ToolStripMenuItem("恢复面板默认位置");
+            resetPositionItem.Click += delegate { ResetPanelPosition(); };
+            _trayMenu.Items.Add(resetPositionItem);
             _trayMenu.Items.Add(new ToolStripSeparator());
 
             ToolStripMenuItem exitItem = new ToolStripMenuItem("退出电量侧栏");
