@@ -88,10 +88,10 @@ namespace BatteryBar
 
                     try
                     {
-                        // The form handle (and WebView2) are created lazily only
-                        // when the optional expanded panel is opened. The tray icon
-                        // and taskbar mini strip keep the message loop alive until
-                        // ExitApplication calls Application.ExitThread().
+                        // The form handle is created lazily only when the optional
+                        // expanded panel is opened. The tray icon and taskbar mini
+                        // strip keep the message loop alive until ExitApplication
+                        // calls Application.ExitThread().
                         Application.Run(new ApplicationContext(form));
                     }
                     finally

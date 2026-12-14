@@ -10,7 +10,6 @@ namespace BatteryBar
     public sealed class AppConfig
     {
         public bool AutoStart;
-        public bool TopMost;
         public int PollInterval;
         public bool Expanded;
 
@@ -20,7 +19,6 @@ namespace BatteryBar
         public AppConfig()
         {
             AutoStart = true;
-            TopMost = true;
             PollInterval = 30;
             Expanded = false;
         }
@@ -56,11 +54,6 @@ namespace BatteryBar
             get { return Path.Combine(CacheDirectory, "logs", "app.log"); }
         }
 
-        public static string WebViewDataDirectory
-        {
-            get { return Path.Combine(CacheDirectory, "WebView2"); }
-        }
-
         public static AppConfig Load()
         {
             string path = Path.Combine(DataDirectory, "config.json");
@@ -76,7 +69,6 @@ namespace BatteryBar
                     if (loaded != null)
                     {
                         config.AutoStart = loaded.AutoStart;
-                        config.TopMost = loaded.TopMost;
                         config.PollInterval = NormalizeInterval(loaded.PollInterval);
                         // Regular mode is always the compact taskbar strip. The
                         // optional panel is transient and never restored at launch.

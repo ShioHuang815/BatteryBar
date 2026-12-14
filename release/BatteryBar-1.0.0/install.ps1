@@ -91,5 +91,5 @@ Write-Host ''
 
 if (-not $NoLaunch) {
     Start-Process -FilePath $exePath
-    Write-Host 'BatteryBar started. Look for the two battery indicators in the taskbar, just left of the system tray.'
+    Write-Host 'BatteryBar started. Look for the two battery indicators at the left of the taskbar, next to the weather widget.'
 }

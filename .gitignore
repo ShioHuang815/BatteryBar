@@ -2,12 +2,7 @@
 tools/bin/
 tools/*-data/
 tools/run-*/
-tools/release-test/
-tools/edge-profile/
-tools/edge-cdp-profile/
-tools/edge-dom-profile/
-tools/live-*.json
-tools/capture-report.json
+tools/edge-*/
 
 # IDE / user files
 .vs/

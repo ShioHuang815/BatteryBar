@@ -1,4 +1,4 @@
-"""Generate the Battery Bar app icon, tray icon and subtle grain texture."""
+"""Generate the Battery Bar app icon and tray icon."""
 from pathlib import Path
 import math
 import random
@@ -7,9 +7,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = ROOT / "src" / "wwwroot" / "assets"
 RESOURCES = ROOT / "src" / "BatteryBar" / "Resources"
-ASSETS.mkdir(parents=True, exist_ok=True)
 RESOURCES.mkdir(parents=True, exist_ok=True)
 
 
@@ -100,33 +98,13 @@ def make_icon(size=1024):
     return big
 
 
-def make_noise():
-    """A tiny transparent grain texture, used behind the glass gradients."""
-    random.seed(17)
-    size = 128
-    img = Image.new("RGBA", (size, size))
-    px = img.load()
-    for y in range(size):
-        for x in range(size):
-            v = random.random()
-            # Sparse dark/light specks with low alpha.
-            if v < 0.5:
-                alpha = int((0.5 - v) * 26)
-                px[x, y] = (0, 0, 0, alpha)
-            else:
-                alpha = int((v - 0.5) * 22)
-                px[x, y] = (255, 242, 219, alpha)
-    img.save(ASSETS / "grain.png", optimize=True)
-
-
 def main():
     icon = make_icon()
-    icon.save(ASSETS / "app-icon.png")
+    icon.save(RESOURCES / "app-icon.png")
     icon.save(ROOT / "design" / "app-icon.png")
     ico_sizes = [(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (24, 24), (20, 20), (16, 16)]
     icon.save(RESOURCES / "app.ico", format="ICO", sizes=ico_sizes)
-    make_noise()
-    print("assets written:", ASSETS, RESOURCES)
+    print("assets written:", RESOURCES, ROOT / "design")
 
 
 if __name__ == "__main__":

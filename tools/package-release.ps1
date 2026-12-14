@@ -18,7 +18,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $stage 'app'), (Join-Path $
 
 Copy-Item -Path (Join-Path $dist '*') -Destination (Join-Path $stage 'app') -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $root 'install.ps1'), (Join-Path $root 'uninstall.ps1'), (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination $stage
-foreach ($image in 'taskbar-strip.png', 'taskbar-hover.png', 'panel-expanded.png', 'preview-expanded.png', 'preview-critical.png') {
+foreach ($image in 'taskbar-strip.png', 'taskbar-hover.png', 'panel-expanded.png') {
     $src = Join-Path $root ("design\" + $image)
     if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $stage 'design') }
 }

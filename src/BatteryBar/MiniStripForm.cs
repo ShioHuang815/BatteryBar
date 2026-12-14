@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Windows.Automation;
 using System.Windows.Forms;
 
 namespace BatteryBar
@@ -19,10 +21,12 @@ namespace BatteryBar
     }
 
     /// <summary>
-    /// Finds the empty space immediately to the left of the Windows system tray
-    /// (Shell_TrayWnd → TrayNotifyWnd) and returns a strip rectangle inside the
-    /// taskbar. If the taskbar is vertical, auto-hidden, crowded off-screen, or a
-    /// full-screen app is in front, it returns null and the strip hides itself.
+    /// Places the strip right next to the Windows 11 weather widget at the left
+    /// end of the taskbar. Weather and button positions come from UI Automation;
+    /// if the left side is occupied (e.g. left-aligned Windows 10 taskbar) it
+    /// falls back to the free space just left of the system tray. If the taskbar
+    /// is vertical, auto-hidden, crowded, or covered by a full-screen app, the
+    /// strip hides or uses a small floating fallback above the taskbar.
     /// </summary>
     public static class TaskbarLocator
     {
@@ -73,6 +77,74 @@ namespace BatteryBar
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder text, int maxCount);
+
+        private static IntPtr _uiaTaskbar;
+        private static Rectangle _uiaTaskbarRect;
+        private static DateTime _uiaFetchedUtc = DateTime.MinValue;
+        private static Rectangle _uiaWeatherRect = Rectangle.Empty;
+        private static List<Rectangle> _uiaButtons = new List<Rectangle>();
+        private static bool _uiaSuccess;
+
+        private static void RefreshAutomationRects(IntPtr taskbar, Rectangle taskbarRect)
+        {
+            if (taskbar == _uiaTaskbar && taskbarRect == _uiaTaskbarRect &&
+                (DateTime.UtcNow - _uiaFetchedUtc).TotalSeconds < 8)
+            {
+                return;
+            }
+            _uiaTaskbar = taskbar;
+            _uiaTaskbarRect = taskbarRect;
+            _uiaFetchedUtc = DateTime.UtcNow;
+            List<Rectangle> buttons = new List<Rectangle>();
+            Rectangle weather = Rectangle.Empty;
+            bool success = false;
+            try
+            {
+                AutomationElement root = AutomationElement.FromHandle(taskbar);
+                if (root != null)
+                {
+                    AutomationElementCollection found = root.FindAll(TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+                    for (int i = 0; i < found.Count; i++)
+                    {
+                        AutomationElement element = found[i];
+                        System.Windows.Rect bounds = element.Current.BoundingRectangle;
+                        if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0)
+                        {
+                            continue;
+                        }
+                        Rectangle rect = Rectangle.FromLTRB(
+                            (int)Math.Round(bounds.Left), (int)Math.Round(bounds.Top),
+                            (int)Math.Round(bounds.Right), (int)Math.Round(bounds.Bottom));
+                        if (!rect.IntersectsWith(taskbarRect) || rect.Width > taskbarRect.Width / 2)
+                        {
+                            continue;
+                        }
+                        string automationId = element.Current.AutomationId ?? "";
+                        string name = element.Current.Name ?? "";
+                        bool isWidgets = automationId.IndexOf("Widgets", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                         (name.IndexOf("Widgets", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                                          name.IndexOf("°", StringComparison.Ordinal) >= 0);
+                        if (isWidgets)
+                        {
+                            weather = rect;
+                        }
+                        else
+                        {
+                            buttons.Add(rect);
+                        }
+                    }
+                    success = true;
+                }
+            }
+            catch
+            {
+                success = false;
+            }
+            _uiaButtons = buttons;
+            _uiaWeatherRect = weather;
+            _uiaSuccess = success;
+        }
 
         private static bool RectToScreen(IntPtr hWnd, out Rectangle rectangle)
         {
@@ -141,6 +213,37 @@ namespace BatteryBar
 
                 if (horizontal)
                 {
+                    int gap = (int)Math.Round(10 * scale);
+                    int y = taskbarRect.Top + (taskbarRect.Height - height) / 2;
+                    RefreshAutomationRects(taskbar, taskbarRect);
+
+                    // Preferred: immediately to the right of the weather widget
+                    // (or the left taskbar margin when widgets are disabled).
+                    if (_uiaSuccess)
+                    {
+                        int candidateX = !_uiaWeatherRect.IsEmpty
+                            ? _uiaWeatherRect.Right + gap
+                            : taskbarRect.Left + gap;
+                        Rectangle candidate = new Rectangle(candidateX, y, width, height);
+                        bool overlaps = false;
+                        Rectangle padded = Rectangle.Inflate(candidate, (int)Math.Round(4 * scale), 0);
+                        foreach (Rectangle button in _uiaButtons)
+                        {
+                            if (button.IntersectsWith(padded))
+                            {
+                                overlaps = true;
+                                break;
+                            }
+                        }
+                        if (!overlaps && candidate.Right <= taskbarRect.Right - gap)
+                        {
+                            placement.Bounds = candidate;
+                            placement.Floating = false;
+                            return placement;
+                        }
+                    }
+
+                    // Fallback: the old free gap immediately left of the tray.
                     IntPtr tray = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
                     Rectangle trayRect = Rectangle.Empty;
                     bool hasTray = false;
@@ -148,13 +251,9 @@ namespace BatteryBar
                     {
                         hasTray = RectToScreen(tray, out trayRect);
                     }
-                    int gap = (int)Math.Round(10 * scale);
                     int trayLeft = hasTray ? trayRect.Left : taskbarRect.Right - (int)Math.Round(320 * scale);
                     int x = trayLeft - width - gap;
-                    int y = taskbarRect.Top + (taskbarRect.Height - height) / 2;
 
-                    // When there is no room at the left of the tray, float just above
-                    // the taskbar at the right edge instead of covering tray icons.
                     if (x >= workRect.Left + gap)
                     {
                         placement.Bounds = new Rectangle(x, y, width, height);
@@ -230,8 +329,8 @@ namespace BatteryBar
     /// The everyday UI: a tiny per-pixel-alpha window that draws just two device
     /// indicators (keyboard %, mouse %) and no background of its own. It sits in
     /// the taskbar immediately to the left of the system tray, so the real acrylic
-    /// taskbar shows through. WebView2 is not created until the user opens the
-    /// optional expanded panel.
+    /// taskbar shows through. The optional expanded panel is drawn natively and
+    /// never adds a browser process.
     /// </summary>
     public sealed class MiniStripForm : Form
     {
@@ -721,7 +820,7 @@ namespace BatteryBar
             }
         }
 
-        private static string StateMark(string state, bool stale)
+        internal static string StateMark(string state, bool stale)
         {
             if (state == BatteryLevels.Charging) return "bolt";
             if (state == BatteryLevels.Full) return "full";
@@ -732,7 +831,7 @@ namespace BatteryBar
             return null;
         }
 
-        private static GraphicsPath RoundedRect(RectangleF rect, float radius)
+        internal static GraphicsPath RoundedRect(RectangleF rect, float radius)
         {
             float d = radius * 2f;
             GraphicsPath path = new GraphicsPath();
@@ -744,7 +843,7 @@ namespace BatteryBar
             return path;
         }
 
-        private static GraphicsPath RoundedRect(RectangleF rect, float rx, float ry)
+        internal static GraphicsPath RoundedRect(RectangleF rect, float rx, float ry)
         {
             float dx = rx * 2f;
             float dy = ry * 2f;
@@ -757,12 +856,12 @@ namespace BatteryBar
             return path;
         }
 
-        private static PointF P(float x, float y, RectangleF r, float unit)
+        internal static PointF P(float x, float y, RectangleF r, float unit)
         {
             return new PointF(r.X + x * r.Width / unit, r.Y + y * r.Width / unit);
         }
 
-        private static void DrawKeyboardIcon(Graphics g, RectangleF r, Color color)
+        internal static void DrawKeyboardIcon(Graphics g, RectangleF r, Color color)
         {
             using (Pen pen = new Pen(color, 1.55f))
             {
@@ -790,7 +889,7 @@ namespace BatteryBar
             }
         }
 
-        private static void DrawMouseIcon(Graphics g, RectangleF r, Color color)
+        internal static void DrawMouseIcon(Graphics g, RectangleF r, Color color)
         {
             using (Pen pen = new Pen(color, 1.55f))
             using (GraphicsPath body = new GraphicsPath())
@@ -819,7 +918,7 @@ namespace BatteryBar
             }
         }
 
-        private static void DrawStateMark(Graphics g, string mark, RectangleF r, Color ink, Color soft)
+        internal static void DrawStateMark(Graphics g, string mark, RectangleF r, Color ink, Color soft)
         {
             float u = r.Width / 16f;
             using (Pen pen = new Pen(ink, Math.Max(1.05f, 1.3f * u)))
