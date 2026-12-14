@@ -48,6 +48,13 @@ namespace BatteryBar
             public uint dwFlags;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr FindWindow(string className, string windowName);
 
@@ -77,6 +84,15 @@ namespace BatteryBar
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder text, int maxCount);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(POINT point);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
+        [DllImport("shell32.dll")]
+        private static extern int SHQueryUserNotificationState(out int state);
 
         private static IntPtr _uiaTaskbar;
         private static Rectangle _uiaTaskbarRect;
@@ -230,6 +246,14 @@ namespace BatteryBar
                 {
                     return null;
                 }
+                if (IsTaskbarOccludedByApp(taskbar, taskbarRect, monitorRect))
+                {
+                    return null;
+                }
+                if (IsNotificationStateFullScreen())
+                {
+                    return null;
+                }
 
                 int width = (int)Math.Round(logicalWidth * scale);
                 int height = (int)Math.Round(logicalHeight * scale);
@@ -316,20 +340,10 @@ namespace BatteryBar
                 {
                     return false;
                 }
-                uint pid;
-                GetWindowThreadProcessId(foreground, out pid);
-                if (pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id)
-                {
-                    return false;
-                }
-
-                System.Text.StringBuilder cls = new System.Text.StringBuilder(128);
-                GetClassName(foreground, cls, cls.Capacity);
-                string className = cls.ToString();
-                if (className == "Progman" || className == "WorkerW" || className == "Shell_TrayWnd")
-                {
-                    return false;
-                }
+                // Start, Search, Task View, Widgets and the taskbar's own flyouts
+                // are shell surfaces, not full-screen applications. They must
+                // never be a reason to hide the icons.
+                if (IsShellWindow(foreground)) return false;
 
                 if (!IsWindowVisible(foreground))
                 {
@@ -350,6 +364,127 @@ namespace BatteryBar
             {
                 return false;
             }
+        }
+
+        private static bool CoversMonitor(Rectangle rect, Rectangle monitorRect)
+        {
+            const int tolerance = 2;
+            return rect.Left <= monitorRect.Left + tolerance &&
+                   rect.Top <= monitorRect.Top + tolerance &&
+                   rect.Right >= monitorRect.Right - tolerance &&
+                   rect.Bottom >= monitorRect.Bottom - tolerance;
+        }
+
+        /// <summary>
+        /// True for Explorer and Windows shell surfaces (including UWP apps and
+        /// Start/Search/Widgets hosts). Those can be large or even full-monitor
+        /// while the user clicks the taskbar, but they are not full-screen apps.
+        /// </summary>
+        private static bool IsShellWindow(IntPtr hWnd)
+        {
+            try
+            {
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (pid == 0 || pid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id)
+                {
+                    return true;
+                }
+                string imagePath = "";
+                try
+                {
+                    using (System.Diagnostics.Process process = System.Diagnostics.Process.GetProcessById((int)pid))
+                    {
+                        imagePath = process.MainModule.FileName ?? "";
+                    }
+                }
+                catch
+                {
+                }
+                if (imagePath.Length == 0)
+                {
+                    return false;
+                }
+                string lower = imagePath.ToLowerInvariant();
+                string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows).ToLowerInvariant();
+                if (lower.StartsWith(windows + "\\systemapps\\") ||
+                    lower.StartsWith(windows + "\\immersivecontrolpanel\\"))
+                {
+                    return true;
+                }
+                string file = System.IO.Path.GetFileName(lower);
+                return file == "explorer.exe" ||
+                       file == "applicationframehost.exe" ||
+                       file == "shellexperiencehost.exe" ||
+                       file == "startmenuexperiencehost.exe" ||
+                       file == "searchhost.exe" ||
+                       file == "searchapp.exe" ||
+                       file == "textinputhost.exe" ||
+                       file == "widgets.exe";
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// A true full-screen game may be borderless or may keep a launcher or
+        /// helper as the foreground window. Probe the taskbar centre: if an app
+        /// window (not the taskbar or shell) covering the whole monitor is on
+        /// top there, the taskbar is hidden behind a full-screen app.
+        /// </summary>
+        private static bool IsTaskbarOccludedByApp(IntPtr taskbar, Rectangle taskbarRect, Rectangle monitorRect)
+        {
+            try
+            {
+                POINT probe = new POINT();
+                probe.X = taskbarRect.Left + taskbarRect.Width / 2;
+                probe.Y = taskbarRect.Top + taskbarRect.Height / 2;
+                IntPtr hit = WindowFromPoint(probe);
+                if (hit == IntPtr.Zero)
+                {
+                    return false;
+                }
+                IntPtr root = GetAncestor(hit, 2 /* GA_ROOT */);
+                if (root == IntPtr.Zero)
+                {
+                    root = hit;
+                }
+                if (root == taskbar || IsShellWindow(root) || !IsWindowVisible(root))
+                {
+                    return false;
+                }
+                RECT rect;
+                if (!GetWindowRect(root, out rect))
+                {
+                    return false;
+                }
+                Rectangle window = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+                return CoversMonitor(window, monitorRect);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsNotificationStateFullScreen()
+        {
+            try
+            {
+                int state;
+                if (SHQueryUserNotificationState(out state) == 0)
+                {
+                    // QUNS_BUSY (full-screen app/presentation), QUNS_RUNNING_D3D_FULL_SCREEN,
+                    // QUNS_PRESENTATION_MODE. Normal desktop/Search/Widgets report 5.
+                    return state == 2 || state == 3 || state == 4;
+                }
+            }
+            catch
+            {
+            }
+            return false;
         }
     }
 
@@ -418,6 +553,29 @@ namespace BatteryBar
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize, IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string className, string windowName);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint command);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SetWindowLongPtrW")]
+        private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr newValue);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(POINT point);
+
+        private delegate void WinEventDelegate(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint eventThread, uint eventTime);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr module, WinEventDelegate callback, uint processId, uint threadId, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern bool UnhookWinEvent(IntPtr hook);
+
         [DllImport("user32.dll")]
         private static extern IntPtr GetDC(IntPtr hWnd);
 
@@ -451,6 +609,10 @@ namespace BatteryBar
         private StripPlacement _placement;
         private bool _floating;
         private bool _started;
+        private bool _loggedTaskbarAnchor;
+        private IntPtr _foregroundHook;
+        private WinEventDelegate _foregroundHookDelegate;
+        private DateTime _fastPlacementUntil;
         private bool _mouseTracking;
         private int _hover = -1;
 
@@ -477,7 +639,14 @@ namespace BatteryBar
 
             _placementTimer = new System.Windows.Forms.Timer();
             _placementTimer.Interval = 1200;
-            _placementTimer.Tick += delegate { EnsurePlacement(); };
+            _placementTimer.Tick += delegate
+            {
+                if (_placementTimer.Interval != 1200 && DateTime.UtcNow >= _fastPlacementUntil)
+                {
+                    _placementTimer.Interval = 1200;
+                }
+                EnsurePlacement();
+            };
         }
 
         protected override bool ShowWithoutActivation
@@ -528,7 +697,33 @@ namespace BatteryBar
             Show();
             EnsurePlacement();
             _placementTimer.Start();
+            try
+            {
+                _foregroundHookDelegate = new WinEventDelegate(OnForegroundChanged);
+                // Shell surfaces raise the taskbar into a higher z-band and may
+                // re-raise it a few frames later. Poll quickly for a short time
+                // after a foreground change so the strip is restored above it
+                // without waiting for the normal 1.2 s tick.
+                _foregroundHook = SetWinEventHook(0x0003 /* EVENT_SYSTEM_FOREGROUND */, 0x0003,
+                    IntPtr.Zero, _foregroundHookDelegate, 0, 0, 0 /* WINEVENT_OUTOFCONTEXT */);
+            }
+            catch
+            {
+            }
             Log.Info("Mini strip shown");
+        }
+
+        private void OnForegroundChanged(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint eventThread, uint eventTime)
+        {
+            if (!_started || IsDisposed)
+            {
+                return;
+            }
+            _fastPlacementUntil = DateTime.UtcNow.AddSeconds(2.5);
+            if (_placementTimer.Interval != 200)
+            {
+                _placementTimer.Interval = 200;
+            }
         }
 
         public void UpdateSnapshot(BatterySnapshot snapshot)
@@ -567,6 +762,7 @@ namespace BatteryBar
                 if (Visible)
                 {
                     Hide();
+                    Log.Info("Mini strip hidden (full-screen app or taskbar unavailable)");
                 }
                 return;
             }
@@ -582,6 +778,7 @@ namespace BatteryBar
             if (!Visible)
             {
                 Show();
+                Log.Info("Mini strip restored");
             }
 
             if (changed)
@@ -600,7 +797,50 @@ namespace BatteryBar
                 SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
 
+            EnsureTaskbarBandAnchor();
             RenderAndUpdate();
+        }
+
+        /// <summary>
+        /// Windows 11 raises the taskbar into a higher window band while Start,
+        /// Search, Quick Settings or the weather panel is active. A normal
+        /// topmost window (band 1) cannot stay above that taskbar. Once the
+        /// strip is safely on top in the normal band, make the taskbar its
+        /// native owner: owned windows follow the owner's band, so the icons
+        /// stay visible above the taskbar during those interactions. This is
+        /// only attempted while the strip is actually the top hit at its own
+        /// centre; if the taskbar is already raised we simply retry later.
+        /// </summary>
+        private void EnsureTaskbarBandAnchor()
+        {
+            try
+            {
+                IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+                if (taskbar == IntPtr.Zero || !IsWindowVisible(taskbar))
+                {
+                    return;
+                }
+                if (GetWindow(Handle, 4 /* GW_OWNER */) == taskbar)
+                {
+                    return;
+                }
+                POINT probe = new POINT();
+                probe.X = Bounds.Left + (int)Math.Round(41 * _scale);
+                probe.Y = Bounds.Top + Bounds.Height / 2;
+                if (WindowFromPoint(probe) != Handle)
+                {
+                    return;
+                }
+                SetWindowLongPtr(Handle, -8 /* GWLP_HWNDPARENT */, taskbar);
+                if (GetWindow(Handle, 4) == taskbar && !_loggedTaskbarAnchor)
+                {
+                    _loggedTaskbarAnchor = true;
+                    Log.Info("Mini strip z-order anchored to the taskbar band");
+                }
+            }
+            catch
+            {
+            }
         }
 
         private RectangleF ChipRect(int index)
@@ -1013,6 +1253,11 @@ namespace BatteryBar
         {
             if (disposing)
             {
+                if (_foregroundHook != IntPtr.Zero)
+                {
+                    try { UnhookWinEvent(_foregroundHook); } catch { }
+                    _foregroundHook = IntPtr.Zero;
+                }
                 _placementTimer.Stop();
                 _placementTimer.Dispose();
                 _numberFont.Dispose();
