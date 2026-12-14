@@ -92,7 +92,14 @@ namespace BatteryBar
                         // expanded panel is opened. The tray icon and taskbar mini
                         // strip keep the message loop alive until ExitApplication
                         // calls Application.ExitThread().
-                        Application.Run(new ApplicationContext(form));
+                        // Do NOT pass the form as ApplicationContext.MainForm:
+                        // WinForms shows that form automatically when the message
+                        // loop starts. That made the expanded panel pop up at
+                        // sign-in / startup instead of staying in compact strip
+                        // mode. The tray icon and mini strip own the message loop,
+                        // and form.Dispose() below cleans up the lazily created,
+                        // initially hidden panel.
+                        Application.Run(new ApplicationContext());
                     }
                     finally
                     {

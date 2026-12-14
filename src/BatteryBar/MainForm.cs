@@ -223,7 +223,6 @@ namespace BatteryBar
             BuildTrayIcon();
 
             _miniStrip = new MiniStripForm();
-            _miniStrip.TogglePanelRequested += delegate { TogglePanel(); };
             _miniStrip.ContextMenuRequested += ShowTrayMenuAt;
             _miniStrip.UpdateSnapshot(_service.GetSnapshot());
             _miniStrip.StartStrip();
@@ -1240,7 +1239,7 @@ namespace BatteryBar
                 g.FillEllipse(thumb, autoOn ? 34.5f : 23.5f, 530f, 9, 9);
             }
             DrawText(g, "开机自启", _fontToggle, autoOn ? Ink : InkSoft, 53, 522.8f);
-            DrawTextRight(g, "按 Esc 或点击小条收起", _fontSmall, InkMute, 316, 525.4f);
+            DrawTextRight(g, "按 Esc 或点右上角收起", _fontSmall, InkMute, 316, 525.4f);
 
             DrawText(g, "自动刷新", _fontToggle, InkMute, 20, 558f);
             RectangleF seg = new RectangleF(147, 552, 101, 28);
@@ -1683,13 +1682,6 @@ namespace BatteryBar
             _trayIcon.Text = "电量侧栏";
             _trayIcon.ContextMenuStrip = _trayMenu;
             _trayIcon.Visible = true;
-            _trayIcon.MouseClick += delegate(object s, MouseEventArgs e)
-            {
-                if (e.Button == MouseButtons.Left && e.Clicks == 1)
-                {
-                    TogglePanel();
-                }
-            };
         }
 
         private void ShowTrayMenuAt(Point screenPoint)
@@ -1756,7 +1748,10 @@ namespace BatteryBar
 
         public void ShowFromSecondInstance()
         {
-            PostUi(new Action(OpenPanel));
+            // Opening the panel is intentionally limited to the context menu's
+            // explicit "打开电量面板" command. A second launch (for example at
+            // sign-in) must never pop the panel open on its own.
+            Log.Info("Second launch detected; panel stays closed (open it from the context menu)");
         }
 
         public void RequestExitFromSignal()

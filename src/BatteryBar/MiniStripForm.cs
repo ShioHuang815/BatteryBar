@@ -92,9 +92,7 @@ namespace BatteryBar
             {
                 return;
             }
-            _uiaTaskbar = taskbar;
-            _uiaTaskbarRect = taskbarRect;
-            _uiaFetchedUtc = DateTime.UtcNow;
+            bool sameGeometry = taskbar == _uiaTaskbar && taskbarRect == _uiaTaskbarRect;
             List<Rectangle> buttons = new List<Rectangle>();
             Rectangle weather = Rectangle.Empty;
             bool success = false;
@@ -141,9 +139,38 @@ namespace BatteryBar
             {
                 success = false;
             }
-            _uiaButtons = buttons;
-            _uiaWeatherRect = weather;
-            _uiaSuccess = success;
+            if (success)
+            {
+                _uiaTaskbar = taskbar;
+                _uiaTaskbarRect = taskbarRect;
+                _uiaFetchedUtc = DateTime.UtcNow;
+                _uiaButtons = buttons;
+                _uiaSuccess = true;
+                if (!weather.IsEmpty)
+                {
+                    _uiaWeatherRect = weather;
+                }
+                else if (!sameGeometry)
+                {
+                    // A changed taskbar whose tree has no weather button yet:
+                    // forget the old rectangle and retry on the next refresh.
+                    _uiaWeatherRect = Rectangle.Empty;
+                }
+            }
+            else
+            {
+                // UI Automation can be briefly unavailable while Start, Search
+                // or Widgets is opening. Keep the last known weather position
+                // and button list so the strip never jumps under the weather
+                // tile; retry again in about two seconds.
+                _uiaFetchedUtc = DateTime.UtcNow.AddSeconds(-6);
+                if (!sameGeometry)
+                {
+                    _uiaWeatherRect = Rectangle.Empty;
+                    _uiaButtons = new List<Rectangle>();
+                    _uiaSuccess = false;
+                }
+            }
         }
 
         private static bool RectToScreen(IntPtr hWnd, out Rectangle rectangle)
@@ -217,13 +244,14 @@ namespace BatteryBar
                     int y = taskbarRect.Top + (taskbarRect.Height - height) / 2;
                     RefreshAutomationRects(taskbar, taskbarRect);
 
-                    // Preferred: immediately to the right of the weather widget
-                    // (or the left taskbar margin when widgets are disabled).
-                    if (_uiaSuccess)
+                    // Preferred: immediately to the right of the weather widget.
+                    // Never fall back to the far-left margin here: the far-left
+                    // corner is occupied by the weather tile, and putting the
+                    // strip there during a transient UIA miss made its icons
+                    // appear to vanish after a taskbar click.
+                    if (_uiaSuccess && !_uiaWeatherRect.IsEmpty)
                     {
-                        int candidateX = !_uiaWeatherRect.IsEmpty
-                            ? _uiaWeatherRect.Right + gap
-                            : taskbarRect.Left + gap;
+                        int candidateX = _uiaWeatherRect.Right + gap;
                         Rectangle candidate = new Rectangle(candidateX, y, width, height);
                         bool overlaps = false;
                         Rectangle padded = Rectangle.Inflate(candidate, (int)Math.Round(4 * scale), 0);
@@ -426,7 +454,6 @@ namespace BatteryBar
         private bool _mouseTracking;
         private int _hover = -1;
 
-        public event Action TogglePanelRequested;
         public event Action<Point> ContextMenuRequested;
 
         public MiniStripForm()
@@ -661,11 +688,8 @@ namespace BatteryBar
             }
             if (e.Button == MouseButtons.Left)
             {
-                Action handler = TogglePanelRequested;
-                if (handler != null)
-                {
-                    handler();
-                }
+                // Deliberately no action: the strip only reacts to the context
+                // menu's explicit "打开电量面板" item.
             }
             else if (e.Button == MouseButtons.Right)
             {
